@@ -1,3 +1,4 @@
+import json
 import textwrap
 
 import draconic
@@ -379,11 +380,44 @@ async def test_naughty_yaml(draconic_evaluator):
 _GROWN_SHARED_LIST = "a = ['x']\nb = [a] * 100\na.extend(['y' * 1000] * 190)\n"
 
 
-@pytest.mark.parametrize("dump", ["dump_json", "dump_yaml"])
-async def test_dump_output_len_limit(draconic_evaluator, dump):
+# block YAML indents by depth, and JSON escapes non-ASCII: both outputs are far larger than the data (~1.1-1.2M)
+_DEEP_DICT = "d = ['xx'] * 6000\nfor _ in 'x' * 100:\n    d = {'a': d}\n"
+_EMOJI_LIST = "b = ['\\U0001F600' * 90000]\n"
+
+
+@pytest.mark.parametrize(
+    "setup,dump",
+    [(_GROWN_SHARED_LIST, "dump_json"), (_EMOJI_LIST, "dump_json"), (_DEEP_DICT, "dump_yaml")],
+)
+async def test_dump_output_len_limit(draconic_evaluator, setup, dump):
     with pytest.raises(draconic.IterableTooLong):
-        draconic_evaluator.execute(f"{_GROWN_SHARED_LIST}return {dump}(b)")
+        draconic_evaluator.execute(f"{setup}return {dump}({'d' if setup is _DEEP_DICT else 'b'})")
     assert draconic_evaluator.execute(f"return {dump}([1, 2])").strip()
+
+
+async def test_dump_output_unchanged(draconic_evaluator):
+    data = {"a": [1, 2.5, None, True], "b": {"c": "caf\u00e9 \U0001f600"}}
+    result = draconic_evaluator.execute(f"return dump_json({data!r})")
+    assert result == json.dumps(data)
+    assert yaml.safe_load(draconic_evaluator.execute(f"return dump_yaml({data!r})")) == data
+
+
+async def test_lookup_and_roll_output_len_limit(draconic_evaluator):
+    draconic_evaluator.execute(_GROWN_SHARED_LIST)
+    for template in ("<b>", "{b}"):
+        with pytest.raises(EvaluationError) as e:
+            draconic_evaluator.transformed_str(template)
+        assert "too large" in str(e.value)
+
+
+async def test_lookup_and_roll_of_none_unchanged(draconic_evaluator):
+    draconic_evaluator.execute("x = None\ny = 5")
+    assert draconic_evaluator.transformed_str("<x> | {x} | {y+1}") == "None | 0 | 6"
+
+
+async def test_each_result_counts_once_toward_total_output_len(draconic_evaluator):
+    draconic_evaluator.transformed_str("<drac2>return ['x' * 10] * 30</drac2>")
+    assert draconic_evaluator._config.output_len_used == len(repr(["x" * 10] * 30))
 
 
 async def test_result_conversion_output_len_limit(draconic_evaluator):

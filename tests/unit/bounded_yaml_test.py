@@ -36,6 +36,29 @@ def test_rejects_alias_expansion_quickly():
     assert time.perf_counter() - start < 1
 
 
+def _nested_merges(levels):
+    """Each level merges the one below twice; duplicate keys collapse, so the loaded result stays small."""
+    data = "name: x\n_v: 2\nautomation: []\na0: &a0 {x: 1}\n"
+    for i in range(1, levels + 1):
+        data += f"a{i}: &a{i} {{<<: [*a{i - 1}, *a{i - 1}]}}\n"
+    return data
+
+
+def test_small_merges_still_load():
+    data = "base: &b {type: damage, damage: 1d6}\nhits:\n  - <<: *b\n    damage: 2d6\n  - <<: *b\n"
+    assert safe_load_bounded_yaml(data)["hits"] == [
+        {"type": "damage", "damage": "2d6"},
+        {"type": "damage", "damage": "1d6"},
+    ]
+
+
+def test_rejects_merge_expansion_quickly():
+    start = time.perf_counter()
+    with pytest.raises(yaml.YAMLError):
+        safe_load_bounded_yaml(_nested_merges(60))  # under Discord's 2,000-character message limit
+    assert time.perf_counter() - start < 1
+
+
 def test_rejects_self_reference():
     with pytest.raises(yaml.YAMLError):
         safe_load_bounded_yaml("&a [*a]")

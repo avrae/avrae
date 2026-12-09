@@ -641,27 +641,34 @@ MAX_YAML_VALUES = 20_000
 
 def safe_load_bounded_yaml(data: str, max_values: int = MAX_YAML_VALUES):
     """
-    yaml.safe_load for user-supplied automation. Anchors and aliases let a short document refer to one block many
-    times; validation then copies every reference, so the work grows exponentially with nesting. Raises
-    yaml.YAMLError if the document would expand to more than max_values values, or refers to itself.
+    yaml.safe_load for user-supplied automation. Anchors, aliases and merge keys let a short document refer to one
+    block many times; merge keys are copied while loading and aliases while validating, so the work grows
+    exponentially with nesting. The parsed nodes are counted before anything is built. Raises yaml.YAMLError if the
+    document would expand to more than max_values values, or refers to itself.
     """
-    obj = yaml.safe_load(data)
+    loader = yaml.SafeLoader(data)
     try:
-        expanded = _expanded_yaml_values(obj, {})
-    except RecursionError:
-        expanded = float("inf")
-    if expanded > max_values:
-        raise yaml.YAMLError(f"The data expands to more than {max_values:,} values.")
-    return obj
+        node = loader.get_single_node()
+        if node is None:
+            return None
+        try:
+            expanded = _expanded_yaml_nodes(node, {})
+        except RecursionError:
+            expanded = float("inf")
+        if expanded > max_values:
+            raise yaml.YAMLError(f"The data expands to more than {max_values:,} values.")
+        return loader.construct_document(node)
+    finally:
+        loader.dispose()
 
 
-def _expanded_yaml_values(obj, sizes):
-    """The number of values in obj with every shared reference counted again, memoized so it stays linear."""
-    if not isinstance(obj, (dict, list)):
+def _expanded_yaml_nodes(node, sizes):
+    """The number of nodes with every alias counted again, memoized so it stays linear."""
+    if isinstance(node, yaml.ScalarNode):
         return 1
-    if id(obj) in sizes:
-        return sizes[id(obj)]
-    sizes[id(obj)] = float("inf")  # a reference back to an object being counted is a cycle
-    children = [*obj.keys(), *obj.values()] if isinstance(obj, dict) else obj
-    sizes[id(obj)] = size = 1 + sum(_expanded_yaml_values(child, sizes) for child in children)
+    if id(node) in sizes:
+        return sizes[id(node)]
+    sizes[id(node)] = float("inf")  # a reference back to a node being counted is a cycle
+    children = [n for pair in node.value for n in pair] if isinstance(node, yaml.MappingNode) else node.value
+    sizes[id(node)] = size = 1 + sum(_expanded_yaml_nodes(child, sizes) for child in children)
     return size

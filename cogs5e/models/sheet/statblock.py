@@ -213,6 +213,25 @@ class StatBlock:
             out[f"{stat}Save"] = self.saves.get(stat).value
         return out
 
+    def evaluate_annostr(self, varstr):
+        """
+        Evaluates annotated string using AutomationEvaluator with the statblock as the caster.
+        :param varstr - the string to search and replace.
+        :returns str - the string with annotations evaluated
+        """
+        # imported here to avoid a circular import: the aliasing package imports this module
+        import aliasing.api.statblock
+        import aliasing.evaluators
+        from cogs5e.models.errors import InvalidArgument
+
+        evaluator = aliasing.evaluators.AutomationEvaluator.with_caster(self)
+        evaluator.builtins["caster"] = aliasing.api.statblock.AliasStatBlock(self)
+
+        try:
+            return evaluator.transformed_str(varstr)
+        except Exception as e:
+            raise InvalidArgument(f"Cannot evaluate `{varstr}`: {e}")
+
     # ===== SERIALIZATION =====
     # must implement deserializer
     @classmethod

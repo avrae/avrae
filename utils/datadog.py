@@ -63,7 +63,10 @@ def _patch_discord():
     import disnake.ext.commands
 
     async def _command_invoke(self, *args, **kwargs):
-        with ddtrace.tracer.trace(f"command: {self.qualified_name}"):
+        # one fixed operation name keeps APM trace metrics under Datadog's operation-name limit;
+        # per-command breakdowns come from the resource name
+        with ddtrace.tracer.trace("discord.command", resource=self.qualified_name) as span:
+            span.set_tag("discord.command", self.qualified_name)
             await self._invoke(*args, **kwargs)
 
     disnake.ext.commands.Command._invoke = disnake.ext.commands.Command.invoke

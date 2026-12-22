@@ -15,6 +15,7 @@ import d20
 import draconic
 import json.scanner
 import yaml
+from draconic.types import OutputBuffer, checked_str
 from yaml import composer, parser, scanner
 
 import aliasing.api.character as character_api
@@ -115,6 +116,22 @@ _CodeInvokerT = Optional[Union[_CustomizationBase, WorkshopCollectableObject]]
 ScriptingWarning = namedtuple("ScriptingWarning", "msg node expr")
 
 
+# Container and string size limit for alias scripts: Draconic's default (200,000) is too low for aliases that combine
+# several large gvars, e.g. a crafting alias's recipe catalogs (~260k) or a user's class subscriptions (up to ~290k).
+SCRIPTING_MAX_CONST_LEN = 400_000
+
+
+def _result_str(config, value, expr, none=""):
+    """Converts a script value to a string, as a size-limit error rather than a crash when it is too large."""
+    if value is None:
+        return none
+    try:
+        return str(checked_str(config, value))  # checked and charged once, including tuples and other wrappers
+    except draconic.exceptions._PostponedRaise as pr:
+        # raised after the script ran, so there is no line to point a Draconic traceback at
+        raise EvaluationError(InvalidArgument(*pr.args), expr)
+
+
 class MathEvaluator(draconic.SimpleInterpreter):
     """Evaluator with basic math functions exposed."""
 
@@ -148,6 +165,7 @@ class ScriptingEvaluator(draconic.DraconicInterpreter):
     """Evaluator with compound types, comprehensions, and assignments exposed."""
 
     def __init__(self, ctx, *args, **kwargs):
+        kwargs.setdefault("config", draconic.DraconicConfig(max_const_len=SCRIPTING_MAX_CONST_LEN))
         super().__init__(*args, **kwargs)
 
         # char-agnostic globals
@@ -568,9 +586,18 @@ class ScriptingEvaluator(draconic.DraconicInterpreter):
         """
         Serializes an object to a YAML string. See `yaml.safe_dump <https://pyyaml.org/wiki/PyYAMLDocumentation>`_.
         """
-        return yaml.dump(
-            obj, Dumper=self._yaml_dumper, default_flow_style=False, line_break=True, indent=indent, sort_keys=False
+        # written to a size-limited stream: block style indents by depth, so no estimate bounds the output
+        out = OutputBuffer(self._config)
+        yaml.dump(
+            obj,
+            out,
+            Dumper=self._yaml_dumper,
+            default_flow_style=False,
+            line_break=True,
+            indent=indent,
+            sort_keys=False,
         )
+        return out.getvalue()
 
     # ==== json ====
     def _json_decoder(self):
@@ -610,7 +637,11 @@ class ScriptingEvaluator(draconic.DraconicInterpreter):
         """
         Serializes an object to a JSON string. See :func:`json.dumps`.
         """
-        return json.dumps(obj, default=self._dump_json_default)
+        # streamed chunk by chunk into a size-limited buffer: escaping (\uXXXX for non-ASCII) makes estimates unreliable
+        out = OutputBuffer(self._config)
+        for chunk in json.JSONEncoder(default=self._dump_json_default).iterencode(obj):
+            out.write(chunk)
+        return out.getvalue()
 
     # ==== roll limiters ====
     def _limited_vroll(self, dice, multiply=1, add=0):
@@ -802,13 +833,13 @@ class ScriptingEvaluator(draconic.DraconicInterpreter):
                 if re.match(r"<a?([@#]|:.+:)[&!]{0,2}\d+>", match.group(0)):  # ignore mentions
                     return match.group(0)
                 out = match.group("lookup")
-                evalresult = str(self.names.get(out, out))
+                evalresult = _result_str(self._config, self.names.get(out, out), match.group(0), none="None")
             elif match.group("roll"):  # {}
                 varstr = match.group("roll")
                 curlyout = ""
                 for substr in re.split(ops, varstr):
                     temp = substr.strip()
-                    curlyout += str(self.names.get(temp, temp)) + " "
+                    curlyout += _result_str(self._config, self.names.get(temp, temp), match.group(0), none="None") + " "
                 try:
                     evalresult = str(self._limited_roll(curlyout))
                 except:
@@ -828,7 +859,7 @@ class ScriptingEvaluator(draconic.DraconicInterpreter):
             else:
                 evalresult = None
 
-            return str(evalresult) if evalresult is not None else ""
+            return _result_str(self._config, evalresult, match.group(0))
 
         output = re.sub(SCRIPTING_RE, evalrepl, string)  # evaluate
 
@@ -863,7 +894,7 @@ class AutomationEvaluator(MathEvaluator):
             except Exception as ex:
                 raise EvaluationError(ex, match.group(0))
 
-            return str(evalresult) if evalresult is not None else ""
+            return _result_str(self._config, evalresult, match.group(0))
 
         output = re.sub(SCRIPTING_RE, evalrepl, string)  # evaluate
 

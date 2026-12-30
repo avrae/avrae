@@ -416,7 +416,7 @@ class BeyondSheetParser(SheetLoaderABC):
         def append(processed_attack, attack_data):
             if processed_attack.name in used_names:
                 num = 2
-                while f"{processed_attack.name}{num}" in used_names:
+                while f"{processed_attack.name} {num}" in used_names:
                     num += 1
                 processed_attack.name = f"{processed_attack.name} {num}"
             attacks.append(((str(attack_data["id"]), str(attack_data["typeId"])), processed_attack))

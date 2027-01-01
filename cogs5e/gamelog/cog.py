@@ -1,5 +1,7 @@
 import logging
 import re
+import uuid
+from urllib.parse import urlsplit
 
 import d20
 from disnake.ext import commands
@@ -11,6 +13,7 @@ from ddb.dice import RollContext, RollKind, RollRequest, RollRequestRoll, RollTy
 from ddb.gamelog import CampaignLink
 from ddb.gamelog.errors import LinkNotAllowed, NoCampaignLink
 from ddb.gamelog.event import GameLogEvent
+from ddb.gamelog.subscriptions import subscription_filter
 from utils import checks
 from utils.functions import confirm, search_and_select
 
@@ -165,6 +168,63 @@ class GameLog(commands.Cog):
         # remove campaign link
         await the_link.delete(ctx.bot.mdb)
         await ctx.send(f"Okay, removed the link from {the_link.campaign_name}. Its rolls will no longer show up here.")
+
+    @campaign.command(name="events")
+    @commands.guild_only()
+    @checks.feature_flag("command.campaign.enabled", use_ddb_user=True)
+    async def campaign_events(self, ctx, campaign_id: str, application: str = "status"):
+        """Subscribe a linked campaign to an operator-approved Game Log application.
+
+        Only the current D&D Beyond DM may configure this. Use the campaign ID and a
+        registered application ID, "status", or "off". Shared dice events will be sent
+        to the selected application; private rolls will never be sent.
+        """
+        try:
+            link = await CampaignLink.from_id(ctx.bot.mdb, campaign_id)
+        except NoCampaignLink:
+            return await ctx.send("This campaign is not linked to this channel.")
+        if link.channel_id != ctx.channel.id or link.guild_id != ctx.guild.id:
+            return await ctx.send("This campaign is not linked to this channel.")
+
+        async def is_dm():
+            ddb_user = await ctx.bot.ddb.get_ddb_user(ctx, ctx.author.id, auth_v1=True)
+            if ddb_user is None:
+                return False
+            campaigns = await ctx.bot.ddb.waterdeep.get_active_campaigns(ddb_user)
+            return any(c.id == campaign_id and c.dm_id == ddb_user.user_id for c in campaigns)
+
+        if not await is_dm():
+            return await ctx.send("Only the current D&D Beyond campaign DM may manage its event subscription.")
+        endpoints = ctx.bot.glclient.subscriptions.endpoints
+        if application == "status":
+            state = link.event_subscriber or "off"
+            if link.event_subscriber and link.event_subscriber not in endpoints:
+                state += " (application unavailable)"
+            return await ctx.send(f"Game Log event subscription: {state}.")
+        if application == "off":
+            update = {"$unset": {"event_subscriber": "", "event_subscription_id": ""}}
+        elif application in endpoints:
+            accepted = await confirm(
+                ctx,
+                f"Share structured campaign-visible dice results, character/entity IDs, Discord actor IDs, "
+                f"and event timestamps with registered application **{application}** "
+                f"({urlsplit(endpoints[application].url).hostname})? "
+                "Private rolls are excluded. Inform your players before enabling. (Reply with yes/no)",
+            )
+            if not accepted:
+                return await ctx.send("Event subscription not changed.")
+            if not await is_dm():
+                return await ctx.send("Campaign DM authorization has changed; subscription not changed.")
+            update = {"$set": {"event_subscriber": application, "event_subscription_id": str(uuid.uuid4())}}
+        else:
+            return await ctx.send("Unknown or unavailable registered Game Log application.")
+
+        result = await ctx.bot.mdb.gamelog_campaigns.update_one(subscription_filter(link), update)
+        if not result.matched_count:
+            return await ctx.send("Campaign link or subscription changed; please retry.")
+        if application == "off":
+            return await ctx.send("Game Log event subscription disabled. In-flight deliveries cannot be recalled.")
+        await ctx.send(f"Game Log event subscription enabled for **{application}**. Only shared rolls will be sent.")
 
     # ==== game log send methods ====
     # to access, get the cog from the handler function that is making the checks and call these

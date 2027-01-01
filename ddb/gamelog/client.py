@@ -13,6 +13,7 @@ from ddb.gamelog.context import GameLogEventContext
 from ddb.gamelog.errors import CampaignAlreadyLinked, CampaignLinkException, IgnoreEvent, LinkNotAllowed, NoCampaignLink
 from ddb.gamelog.event import GameLogEvent
 from ddb.gamelog.link import CampaignLink
+from ddb.gamelog.subscriptions import GameLogSubscriptions
 from ddb.utils import ddb_id_to_discord_id
 from utils.config import DDB_GAMELOG_ENDPOINT
 
@@ -34,13 +35,17 @@ class GameLogClient(BaseClient):
         self.loop = bot.loop
         self.gl_task = None
         self._event_handlers = {}
+        self.subscriptions = GameLogSubscriptions(bot, self.http)
 
     def init(self):
         self.gl_task = self.loop.create_task(self.main_loop())
+        self.subscriptions.start()
 
     async def close(self):
+        if self.gl_task is not None:
+            self.gl_task.cancel()
+        await self.subscriptions.close()
         await self.http.close()
-        self.gl_task.cancel()
 
     # ==== campaign helpers ====
     async def create_campaign_link(self, ctx, campaign_id: str, overwrite=False):
@@ -164,6 +169,13 @@ class GameLogClient(BaseClient):
             log.debug(f"No discord user associated with event {event.event_type!r} - discarding event")
             return
         gctx = GameLogEventContext(self.bot, event, campaign, guild, channel, discord_user_id)
+
+        # Optional structured delivery uses the already-authorized source context.
+        # Its bounded queue does not wait for the external receiver.
+        try:
+            self.subscriptions.enqueue(gctx)
+        except Exception:
+            log.warning("Game Log subscription enqueue failed")
 
         # process the event
         try:

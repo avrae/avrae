@@ -3,13 +3,23 @@ from ddb.gamelog import errors
 
 class CampaignLink:
     def __init__(
-        self, campaign_id: str, campaign_name: str, channel_id: int, guild_id: int, campaign_connector: int, **_
+        self,
+        campaign_id: str,
+        campaign_name: str,
+        channel_id: int,
+        guild_id: int,
+        campaign_connector: int,
+        event_subscriber=None,
+        event_subscription_id=None,
+        **_,
     ):
         self.campaign_id = campaign_id
         self.campaign_name = campaign_name
         self.channel_id = channel_id
         self.guild_id = guild_id
         self.campaign_connector = campaign_connector
+        self.event_subscriber = event_subscriber
+        self.event_subscription_id = event_subscription_id
 
     # ==== constructors ====
     @classmethod
@@ -24,13 +34,16 @@ class CampaignLink:
         return cls(**d)
 
     def to_dict(self):
-        return {
+        link = {
             "campaign_id": self.campaign_id,
             "campaign_name": self.campaign_name,
             "channel_id": self.channel_id,
             "guild_id": self.guild_id,
             "campaign_connector": self.campaign_connector,
         }
+        if self.event_subscriber and self.event_subscription_id:
+            link.update(event_subscriber=self.event_subscriber, event_subscription_id=self.event_subscription_id)
+        return link
 
     @classmethod
     async def get_channel_links(cls, ctx):

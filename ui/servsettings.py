@@ -595,7 +595,8 @@ class _RollStatsSettingsUI(ServerSettingsMenuBase):
                 )
                 return
             self.settings.randchar_num = int(randchar_stats)
-            if self.settings.randchar_num != len(self.settings.randchar_stat_names) and self.settings.randchar_straight:
+            stat_names = self.settings.randchar_stat_names or STAT_ABBREVIATIONS
+            if self.settings.randchar_straight and self.settings.randchar_num != len(stat_names):
                 self.settings.randchar_straight = False
                 await interaction.send(
                     "Disabled `Assign Stats` due to the number of stat names not matching the number of stats.",
